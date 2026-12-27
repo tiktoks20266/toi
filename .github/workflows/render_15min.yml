@@ -1,0 +1,168 @@
+name: Render 15-Min 16x9 Cartoon
+
+on:
+  workflow_dispatch:
+    inputs:
+      size:
+        description: 'Video resolution'
+        required: true
+        default: '1280x720'
+        type: choice
+        options:
+          - '1280x720'
+          - '1920x1080'
+      fps:
+        description: 'Frames per second (24 = faster cartoon, 30 = smoother)'
+        required: true
+        default: '24'
+        type: choice
+        options:
+          - '24'
+          - '30'
+
+jobs:
+  render-chunks:
+    name: Render Chunk ${{ matrix.chunk }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - chunk: 1
+            from: 0
+            to: 152
+          - chunk: 2
+            from: 152
+            to: 304
+          - chunk: 3
+            from: 304
+            to: 456
+          - chunk: 4
+            from: 456
+            to: 608
+          - chunk: 5
+            from: 608
+            to: 760
+          - chunk: 6
+            from: 760
+            to: 0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          mkdir -p work
+          unzip -q Projet_16x9_GitHub.zip -d work
+
+      - name: Setup Node.js & Three.js assets
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Three.js and fonts
+        run: |
+          mkdir -p "$HOME/.cache/inkorama"
+          npm install --prefix "$HOME/.cache/inkorama" three@0.188.0 @fontsource/poppins@5.3.1 @fontsource/cairo@5.3.1
+
+      - name: Setup Python & Playwright
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python deps, FFmpeg & Chromium
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q playwright numpy soundfile scipy opencv-python-headless
+          python3 -m playwright install chromium
+          python3 -m playwright install-deps chromium
+
+      - name: Render chunk ${{ matrix.chunk }}
+        env:
+          INKORAMA_GL: swiftshader
+        run: |
+          cd work
+          TO_ARG=""
+          if [ "${{ matrix.to }}" != "0" ]; then
+            TO_ARG="--to ${{ matrix.to }}"
+          fi
+          python3 scripts/render.py project_fr_16x9 video \
+            --size "${{ inputs.size }}" \
+            --fps "${{ inputs.fps }}" \
+            --jobs 4 \
+            --from "${{ matrix.from }}" $TO_ARG
+          mv project_fr_16x9/out/picture.mp4 "chunk_${{ matrix.chunk }}.mp4"
+
+      - name: Upload rendered chunk ${{ matrix.chunk }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: work/chunk_${{ matrix.chunk }}.mp4
+          retention-days: 3
+
+  stitch-and-mix:
+    name: Stitch Video & Mix French Audio
+    needs: render-chunks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          mkdir -p work
+          unzip -q Projet_16x9_GitHub.zip -d work
+
+      - name: Download all 6 chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: work/chunks
+          merge-multiple: true
+
+      - name: Setup Node.js & Python for audio mix
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg, Three.js & Python audio deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          mkdir -p "$HOME/.cache/inkorama"
+          npm install --prefix "$HOME/.cache/inkorama" three@0.188.0 @fontsource/poppins@5.3.1 @fontsource/cairo@5.3.1
+          pip install -q playwright numpy soundfile scipy opencv-python-headless
+          python3 -m playwright install chromium
+          python3 -m playwright install-deps chromium
+
+      - name: Stitch 6 chunks & mix French voiceover + SFX + music
+        env:
+          INKORAMA_GL: swiftshader
+        run: |
+          cd work
+          mkdir -p project_fr_16x9/out
+          for i in 1 2 3 4 5 6; do
+            echo "file '$PWD/chunks/chunk_${i}.mp4'" >> list.txt
+          done
+          ffmpeg -y -v error -f concat -safe 0 -i list.txt -c copy project_fr_16x9/out/picture.mp4
+          ffmpeg -y -v error -i project_fr_16x9/vo.mp3 -ar 48000 -ac 1 project_fr_16x9/vo.wav
+          python3 scripts/sound.py project_fr_16x9
+          ls -lh project_fr_16x9/out/final.mp4
+
+      - name: Upload Final 15-Min 16x9 Video
+        uses: actions/upload-artifact@v4
+        with:
+          name: Final-15Min-16x9-French-Video
+          path: |
+            work/project_fr_16x9/out/final.mp4
+            work/Et si tout ce que tu faisais tomber devenait du cash - 15 Min FR.srt
+            work/Miniature_16x9_Finale.png
+          retention-days: 14
